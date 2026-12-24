@@ -13,13 +13,16 @@ spec:
       labels:
         app: findings-tracker
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
-        runAsUser: 1000
-        fsGroup: 1000
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: app
-          image: findings-tracker:latest
+          image: findings-tracker:0.2.0
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 3000
@@ -31,7 +34,6 @@ spec:
                 secretKeyRef:
                   name: findings-tracker-secrets
                   key: api-key
-                  optional: true
           resources:
             requests:
               cpu: "100m"
