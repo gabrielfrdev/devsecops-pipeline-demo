@@ -50,6 +50,29 @@ describe('POST /findings', () => {
     expect(res.statusCode).toBe(400);
   });
 
+  it('returns 400 when severity is not text', async () => {
+    const res = await request(app)
+      .post('/findings')
+      .send({ tool: 'semgrep', severity: 5, title: 'something' });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('returns 400 when a field is not text', async () => {
+    const res = await request(app)
+      .post('/findings')
+      .send({ tool: { name: 'semgrep' }, severity: 'HIGH', title: 'something' });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('answers a malformed body with json and no stack trace', async () => {
+    const res = await request(app)
+      .post('/findings')
+      .set('content-type', 'application/json')
+      .send('{bad');
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toEqual({ error: 'invalid request' });
+  });
+
   it('normalizes severity to uppercase', async () => {
     const res = await request(app)
       .post('/findings')
@@ -100,6 +123,11 @@ describe('GET /findings pagination', () => {
     const res = await request(app).get('/findings?limit=1');
     expect(res.statusCode).toBe(200);
     expect(res.body.length).toBeLessThanOrEqual(1);
+  });
+
+  it('treats a negative limit as 1', async () => {
+    const res = await request(app).get('/findings?limit=-1');
+    expect(res.body).toHaveLength(1);
   });
 
   it('offset advances the window', async () => {
@@ -160,6 +188,26 @@ describe('PATCH /findings/:id', () => {
       .send({ tool: 'trivy', severity: 'LOW', title: 'outdated base image' });
     const res = await request(app).patch(`/findings/${created.body.id}`).send({ status: 'ignored' });
     expect(res.statusCode).toBe(400);
+  });
+
+  it('only changes the status', async () => {
+    const created = await request(app)
+      .post('/findings')
+      .send({ tool: 'trivy', severity: 'LOW', title: 'original title' });
+    const res = await request(app)
+      .patch(`/findings/${created.body.id}`)
+      .send({ status: 'resolved', id: 999, title: 'changed', severity: 'CRITICAL' });
+    expect(res.body).toMatchObject({ id: created.body.id, title: 'original title', severity: 'LOW' });
+  });
+
+  it('clears closedAt when a finding is reopened', async () => {
+    const created = await request(app)
+      .post('/findings')
+      .send({ tool: 'trivy', severity: 'LOW', title: 'came back' });
+    const url = `/findings/${created.body.id}`;
+    await request(app).patch(url).send({ status: 'resolved' });
+    const res = await request(app).patch(url).send({ status: 'open' });
+    expect(res.body.closedAt).toBeUndefined();
   });
 
   it('returns 404 for unknown id', async () => {

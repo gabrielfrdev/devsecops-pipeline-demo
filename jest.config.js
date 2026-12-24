@@ -1,4 +1,4 @@
-﻿module.exports = {
+module.exports = {
   testEnvironment: 'node',
   collectCoverage: true,
   coverageDirectory: 'coverage',
