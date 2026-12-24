@@ -1,7 +1,7 @@
+const { createHash, timingSafeEqual } = require('crypto');
 const express = require('express');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
-const _ = require('lodash');
 const promClient = require('prom-client');
 const { version } = require('../package.json');
 
@@ -20,24 +20,33 @@ const findingsGauge = new promClient.Gauge({
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// temp - move to .env
-const AWS_ACCESS_KEY_ID = 'AKIAIOSFODNN7EXAMPLE';
-const AWS_SECRET_ACCESS_KEY = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY';
-
 app.use(helmet());
-app.use(express.json());
+
+// Before the rate limit, so a busy client cannot make Kubernetes think the pod is down.
+app.get('/health', (req, res) => {
+  res.json({ status: 'ok' });
+});
+
 
 const limiter = rateLimit({ windowMs: 60 * 1000, max: 60 });
 app.use(limiter);
 
+// Hashing gives both sides the same length, which timingSafeEqual requires.
+function sameKey(received, expected) {
+  const digest = (value) => createHash('sha256').update(String(value)).digest();
+  return timingSafeEqual(digest(received), digest(expected));
+}
+
 app.use((req, res, next) => {
   if (!process.env.API_KEY) return next();
-  if (req.path === '/health' || req.path === '/version' || req.path === '/metrics') return next();
-  if (req.headers['x-api-key'] !== process.env.API_KEY) {
+  if (req.path === '/version' || req.path === '/metrics') return next();
+  if (!sameKey(req.headers['x-api-key'], process.env.API_KEY)) {
     return res.status(401).json({ error: 'unauthorized' });
   }
   next();
 });
+
+app.use(express.json());
 
 const VALID_SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
 const VALID_STATUSES = ['open', 'mitigating', 'resolved'];
@@ -51,10 +60,6 @@ function syncFindingsGauge() {
     findingsGauge.inc({ severity: f.severity, status: f.status });
   }
 }
-
-app.get('/health', (req, res) => {
-  res.json({ status: 'ok' });
-});
 
 app.get('/version', (req, res) => {
   res.json({ version });
@@ -78,11 +83,11 @@ app.get('/findings/summary', (req, res) => {
 
 app.get('/findings', (req, res) => {
   let results = Array.from(findings.values());
-  if (req.query.severity) results = results.filter((f) => f.severity === req.query.severity.toUpperCase());
+  if (req.query.severity) results = results.filter((f) => f.severity === String(req.query.severity).toUpperCase());
   if (req.query.status) results = results.filter((f) => f.status === req.query.status);
   if (req.query.tool) results = results.filter((f) => f.tool === req.query.tool);
   const total = results.length;
-  const limit = Math.min(parseInt(req.query.limit, 10) || 100, 500);
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 500);
   const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
   res.set('X-Total-Count', String(total));
   res.json(results.slice(offset, offset + limit));
@@ -96,18 +101,21 @@ app.get('/findings/:id', (req, res) => {
 });
 
 app.post('/findings', (req, res) => {
-  const { tool, severity, title, description, file } = req.body;
+  const { tool, severity, title, description, file } = req.body || {};
   if (!tool || !severity || !title) {
     return res.status(400).json({ error: 'tool, severity, and title are required' });
   }
-  if (!VALID_SEVERITIES.includes(severity.toUpperCase())) {
+  if ([tool, title, description, file].some((value) => value != null && typeof value !== 'string')) {
+    return res.status(400).json({ error: 'tool, title, description, and file must be text' });
+  }
+  if (!VALID_SEVERITIES.includes(String(severity).toUpperCase())) {
     return res.status(400).json({ error: `severity must be one of: ${VALID_SEVERITIES.join(', ')}` });
   }
   const now = new Date().toISOString();
   const finding = {
     id: nextId++,
     tool,
-    severity: severity.toUpperCase(),
+    severity: String(severity).toUpperCase(),
     title,
     description: description || '',
     file: file || '',
@@ -124,14 +132,14 @@ app.patch('/findings/:id', (req, res) => {
   const id = parseInt(req.params.id, 10);
   const finding = findings.get(id);
   if (!finding) return res.status(404).json({ error: 'finding not found' });
-  if (req.body.status && !VALID_STATUSES.includes(req.body.status)) {
+  const { status } = req.body || {};
+  if (!VALID_STATUSES.includes(status)) {
     return res.status(400).json({ error: `status must be one of: ${VALID_STATUSES.join(', ')}` });
   }
   const now = new Date().toISOString();
-  const updated = _.merge({}, finding, req.body, { updatedAt: now });
-  if (req.body.status === 'resolved' && finding.status !== 'resolved') {
-    updated.closedAt = now;
-  }
+  const updated = { ...finding, status, updatedAt: now };
+  if (status === 'resolved' && finding.status !== 'resolved') updated.closedAt = now;
+  if (status !== 'resolved') delete updated.closedAt;
   findings.set(id, updated);
   syncFindingsGauge();
   res.json(updated);
@@ -143,6 +151,14 @@ app.delete('/findings/:id', (req, res) => {
   findings.delete(id);
   syncFindingsGauge();
   res.status(204).send();
+});
+
+// Without this, Express answers a malformed body with an HTML page that includes the stack trace.
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = err.status || 500;
+  if (status >= 500) console.error(err);
+  res.status(status).json({ error: status < 500 ? 'invalid request' : 'internal error' });
 });
 
 if (require.main === module) {
