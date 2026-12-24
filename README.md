@@ -2,62 +2,83 @@
 
 ![security checks](https://github.com/gabrielfrdev/devsecops-pipeline-demo/actions/workflows/security.yml/badge.svg)
 
-Security scanners generate a lot of findings. Those findings usually end up sitting in CI logs, buried in SARIF files, or in a GitHub Security tab that nobody opens. This project is a REST API that gives those findings somewhere to land and be tracked through remediation.
+A small REST API that tracks security findings, and the pipeline that checks it on every push. I built it to practice putting security checks in front of a deploy instead of after it.
 
-Every push triggers 8 parallel jobs: Gitleaks, npm audit, Semgrep, Trivy, Checkov, ZAP, ESLint, and Jest. Semgrep/Trivy/Checkov push SARIF to the GitHub Security tab. Trivy also generates a CycloneDX SBOM. After a scan, `scripts/ingest-sarif.js` feeds findings into the API, where they move from `open` to `mitigating` to `resolved`. `closedAt` stamps on resolution so you can calculate MTTR.
+## The pipeline
 
-The app has a hardcoded AWS key and lodash 4.17.4 with a known prototype pollution gadget in the PATCH route. Both are intentional -- real findings, not a green board.
+Eight jobs run in parallel. Any of them can fail the build, except ZAP, which only reports.
 
-## running it
+| Job | What it looks for |
+|---|---|
+| gitleaks | credentials anywhere in the git history |
+| npm audit | dependencies with known high or critical vulnerabilities |
+| semgrep | insecure patterns in the code |
+| trivy | vulnerable packages in the container image, plus a CycloneDX SBOM |
+| checkov | bad settings in the Dockerfile, the workflow, and the Kubernetes manifests |
+| zap | a baseline scan against the running API |
+| eslint, jest | code quality and tests (70% line coverage minimum) |
+
+Semgrep, Trivy, and Checkov send their results to the repository's Security tab.
+
+Actions are pinned to a commit, not a tag. In March 2026 someone moved the tags of `trivy-action` to malicious code, and a pinned commit would not have been affected.
+
+### See it block something
+
+```bash
+git switch -c try-it
+npm install lodash@4.17.4
+npm audit --audit-level=high   # exits with an error, same as the CI job
+```
+
+## Running it
 
 ```bash
 cp .env.example .env
-npm install && npm start
+npm ci && npm start
+
+# before pushing
+npm run lint && npm test
 ```
 
-Set `API_KEY` in `.env` to lock down all finding routes. Leave it blank to skip auth.
+Or `docker compose up`, which also starts Prometheus on port 9090.
+
+Set `API_KEY` in `.env` to require the `x-api-key` header. Without it the API is open, which is only fine on your own machine.
+
+## Using the API
 
 ```bash
-docker compose up   # app on :3000 + prometheus on :9090
-```
-
-pre-commit (gitleaks runs locally before hitting CI):
-
-```bash
-pip install pre-commit && pre-commit install
-```
-
-## api
-
-`POST /findings` to create, `PATCH /findings/:id` to update status, `GET /findings/summary` for the current posture. Full list at `GET /findings` with filters `?severity=`, `?status=`, `?tool=`, and pagination via `?limit=`/`?offset=`. Single finding at `GET /findings/:id`, delete at `DELETE /findings/:id`. `X-Total-Count` header on list responses.
-
-Severities: `CRITICAL` `HIGH` `MEDIUM` `LOW`
-
-Statuses: `open` `mitigating` `resolved`
-
-```bash
-# ingest a sarif file
+# load the results of a scan
 node scripts/ingest-sarif.js trivy.sarif
 
-# remote instance with auth
-API_KEY=secret node scripts/ingest-sarif.js semgrep.sarif http://your-host:3000
+# what is still open, worst first
+curl 'localhost:3000/findings?status=open&severity=CRITICAL'
+
+# close one
+curl -X PATCH localhost:3000/findings/1 -H 'content-type: application/json' -d '{"status":"resolved"}'
 ```
 
-Prometheus metrics at `GET /metrics`. Example query: `findings_total{severity="CRITICAL",status="open"}`.
+| Route | |
+|---|---|
+| `GET /findings` | filter with `severity`, `status`, `tool`; page with `limit` and `offset` |
+| `POST /findings` | needs `tool`, `severity`, `title` |
+| `PATCH /findings/:id` | changes `status`: `open`, `mitigating`, or `resolved` |
+| `DELETE /findings/:id` | |
+| `GET /findings/summary` | totals by severity and status |
+| `GET /metrics` | Prometheus format |
 
-## kubernetes
+A resolved finding gets a `closedAt`, so the time to fix is `closedAt - createdAt`.
+
+## Kubernetes
+
+The manifests in `k8s/` run two replicas (up to five under load) as a non-root user with a read-only filesystem and no Linux capabilities. Outgoing traffic is limited to DNS.
 
 ```bash
 kubectl apply -f k8s/namespace.yaml
-# edit the api-key value in k8s/secret.example.yaml first
-kubectl apply -f k8s/
-kubectl rollout status deployment/findings-tracker -n findings-tracker
+kubectl create secret generic findings-tracker-secrets -n findings-tracker --from-literal=api-key="$(openssl rand -hex 32)"
+kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml -f k8s/hpa.yaml -f k8s/networkpolicy.yaml
 ```
 
-2 replicas, HPA to 5 at 70% CPU, NetworkPolicy with egress restricted to DNS, non-root with read-only filesystem and all capabilities dropped.
+## Limits
 
-## known issues (intentional)
-
-- hardcoded AWS key in `src/index.js` -- Gitleaks catches it every run
-- lodash pinned to `4.17.4`. `PATCH /findings/:id` uses `_.merge()` with user input -- prototype pollution gadget from that CVE. the tracker ships with the vulnerability it tracks
-- npm audit fails on HIGH because of the lodash pin
+- Findings live in memory and disappear on restart. With more than one replica, each one has its own list. A database is the next step.
+- Before version 0.2.0 this repo shipped a sample AWS key and an old lodash on purpose, so the pipeline always failed. The key came from the AWS docs and still shows up in the history.
