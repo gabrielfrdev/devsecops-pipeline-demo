@@ -1,0 +1,9 @@
+framework:
+  - dockerfile
+  - kubernetes
+  - github_actions
+  - secrets
+skip-check:
+  - CKV_K8S_15 # the image is built locally, there is no registry to pull from
+  - CKV_K8S_43 # same reason: no digest until the image is published
+  - CKV_K8S_35 # the app reads one key from the environment

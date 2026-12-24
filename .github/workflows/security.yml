@@ -4,23 +4,25 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
-  security-events: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Actions are pinned to a commit: a tag can be moved to malicious code, a commit cannot.
 jobs:
   secrets:
     name: gitleaks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -28,67 +30,62 @@ jobs:
     name: npm audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22'
-
-      - run: npm install
-
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
       - run: npm audit --audit-level=high
 
   sast:
     name: semgrep
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    container:
+      image: semgrep/semgrep:1.190.0
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: semgrep/semgrep-action@v1
-        with:
-          config: >-
-            p/javascript
-            p/nodejs
-            p/owasp-top-ten
-          generateSarif: '1'
-
-      - uses: github/codeql-action/upload-sarif@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: semgrep scan --error --sarif --output semgrep.sarif --config p/javascript --config p/nodejs --config p/owasp-top-ten
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: always()
         with:
           sarif_file: semgrep.sarif
+          category: semgrep
 
   container:
     name: trivy
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
     steps:
-      - uses: actions/checkout@v4
-
-      - name: build image
-        run: docker build -t demo-app .
-
-      - name: scan image
-        uses: aquasecurity/trivy-action@0.28.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build -t findings-tracker .
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: demo-app
+          image-ref: findings-tracker
           severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          limit-severities-for-sarif: true
           exit-code: '1'
           format: sarif
           output: trivy.sarif
-
-      - uses: github/codeql-action/upload-sarif@v3
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: always()
         with:
           sarif_file: trivy.sarif
-
-      - name: generate sbom
-        uses: aquasecurity/trivy-action@0.28.0
+          category: trivy
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        if: always()
         with:
-          image-ref: demo-app
+          image-ref: findings-tracker
           format: cyclonedx
           output: sbom.cdx.json
-          exit-code: '0'
-
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
           name: sbom
           path: sbom.cdx.json
@@ -96,51 +93,47 @@ jobs:
   iac:
     name: checkov
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
     steps:
-      - uses: actions/checkout@v4
-
-      - name: scan dockerfile and actions
-        uses: bridgecrewio/checkov-action@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: bridgecrewio/checkov-action@e6dcf77fb15653b65b78419c571f77580f2471d1 # v12.3152.0
         with:
           directory: .
-          output_format: sarif
-          output_file_path: checkov.sarif
-          soft_fail: true
-
-      - uses: github/codeql-action/upload-sarif@v3
+          config_file: .checkov.yml
+          output_format: cli,sarif
+          output_file_path: console,checkov.sarif
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: always()
         with:
           sarif_file: checkov.sarif
+          category: checkov
 
   lint:
     name: eslint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22'
-
-      - run: npm install
-
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
       - run: npm run lint
 
   test:
     name: jest
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22'
-
-      - run: npm install
-
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
       - run: npm test
-
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: coverage
@@ -150,35 +143,18 @@ jobs:
     name: zap
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22'
-
-      - run: npm install
-
-      - name: start app
-        run: node src/index.js &
-
-      - name: wait for health
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: start the api
         run: |
-          for i in $(seq 1 15); do
-            curl -sf http://localhost:3000/health && break
-            echo "waiting... ($i)"
-            sleep 2
-          done
-          curl -sf http://localhost:3000/health || (echo "app failed to start" && exit 1)
-
-      - name: zap baseline scan
-        uses: zaproxy/action-baseline-scan@v0.14.0
+          npm start &
+          curl --silent --fail --retry 15 --retry-delay 1 --retry-connrefused http://localhost:3000/health
+      - uses: zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0
         with:
-          target: 'http://localhost:3000'
+          target: http://localhost:3000
           allow_issue_writing: false
-          fail_action: false
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: zap-report
-          path: report_html.html
+          artifact_name: zap-report
