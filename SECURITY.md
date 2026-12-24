@@ -1,7 +1,3 @@
-﻿# Security Policy
+# Security
 
-This is a demo repository. There is no production surface.
-
-The hardcoded credentials and vulnerable lodash version are intentional - they exist to trigger the pipeline. See the README for details.
-
-If you find something outside of that scope, open an issue.
+This is a demo and has no production deployment. If you find a vulnerability, please open an issue.
