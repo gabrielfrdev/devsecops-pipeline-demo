@@ -18,6 +18,8 @@ Eight jobs run in parallel. Any of them can fail the build, except ZAP, which on
 | zap | a baseline scan against the running API |
 | eslint, jest | code quality and tests (70% line coverage minimum) |
 
+In parallel the whole run takes 80 to 96 seconds. One after another, the same jobs would take about 4 minutes. That comes from three runs on 24 December 2026 ([this is one of them](https://github.com/gabrielfrdev/devsecops-pipeline-demo/actions/runs/51617277231)); the time of each job is on the run page.
+
 Semgrep, Trivy, and Checkov send their results to the repository's Security tab.
 
 Actions are pinned to a commit, not a tag. In March 2026 someone moved the tags of `trivy-action` to malicious code, and a pinned commit would not have been affected.
@@ -63,10 +65,10 @@ curl -X PATCH localhost:3000/findings/1 -H 'content-type: application/json' -d '
 | `POST /findings` | needs `tool`, `severity`, `title` |
 | `PATCH /findings/:id` | changes `status`: `open`, `mitigating`, or `resolved` |
 | `DELETE /findings/:id` | |
-| `GET /findings/summary` | totals by severity and status |
+| `GET /findings/summary` | totals by severity and status, and `mttrHours` |
 | `GET /metrics` | Prometheus format |
 
-A resolved finding gets a `closedAt`, so the time to fix is `closedAt - createdAt`.
+A resolved finding gets a `closedAt`. `mttrHours` is the mean time to remediate: the average of `closedAt - createdAt` over the resolved findings, in hours. It is `null` until something is resolved, and a reopened finding stops counting.
 
 ## Kubernetes
 

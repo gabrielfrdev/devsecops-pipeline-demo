@@ -154,6 +154,47 @@ describe('GET /findings/summary', () => {
   });
 });
 
+describe('mean time to remediate', () => {
+  let freshApp;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'clearTimeout'] });
+    jest.isolateModules(() => {
+      freshApp = require('../index');
+    });
+  });
+
+  afterEach(() => jest.useRealTimers());
+
+  async function openAndResolve(hours) {
+    const created = await request(freshApp).post('/findings').send({ tool: 'trivy', severity: 'HIGH', title: 'old package' });
+    jest.setSystemTime(Date.now() + hours * 3600000);
+    await request(freshApp).patch(`/findings/${created.body.id}`).send({ status: 'resolved' });
+    return created.body.id;
+  }
+
+  it('is null while nothing is resolved', async () => {
+    await request(freshApp).post('/findings').send({ tool: 'trivy', severity: 'HIGH', title: 'still open' });
+    const res = await request(freshApp).get('/findings/summary');
+    expect(res.body.mttrHours).toBeNull();
+  });
+
+  it('averages the resolved findings only', async () => {
+    await request(freshApp).post('/findings').send({ tool: 'trivy', severity: 'HIGH', title: 'still open' });
+    await openAndResolve(2);
+    await openAndResolve(5);
+    const res = await request(freshApp).get('/findings/summary');
+    expect(res.body.mttrHours).toBe(3.5);
+  });
+
+  it('leaves out a finding that was reopened', async () => {
+    const id = await openAndResolve(2);
+    await request(freshApp).patch(`/findings/${id}`).send({ status: 'open' });
+    const res = await request(freshApp).get('/findings/summary');
+    expect(res.body.mttrHours).toBeNull();
+  });
+});
+
 describe('GET /findings/:id', () => {
   it('returns a single finding', async () => {
     const created = await request(app)
