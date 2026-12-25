@@ -3,19 +3,22 @@
 
 const fs = require('fs');
 
-const [,, sarifFile, base = 'http://localhost:3000'] = process.argv;
-
-if (!sarifFile) {
-  console.error('usage: node scripts/ingest-sarif.js <file.sarif> [api-url]');
-  process.exit(1);
-}
-
-// SARIF treats a result without a level as a warning.
 const LEVEL_MAP = {
-  error: 'CRITICAL',
-  warning: 'HIGH',
-  note: 'MEDIUM',
+  error: 'HIGH',
+  warning: 'MEDIUM',
+  note: 'LOW',
 };
+
+// SARIF levels stop at "error", so only the score can tell critical from high. Not every tool sends one.
+function severityOf(run, result) {
+  const rule = run.tool?.driver?.rules?.find((r) => r.id === result.ruleId);
+  const score = Number(rule?.properties?.['security-severity']);
+  if (score >= 9) return 'CRITICAL';
+  if (score >= 7) return 'HIGH';
+  if (score >= 4) return 'MEDIUM';
+  if (score > 0) return 'LOW';
+  return LEVEL_MAP[result.level || rule?.defaultConfiguration?.level || 'warning'] || 'LOW';
+}
 
 // The API accepts 60 requests a minute, so a long report has to wait its turn.
 async function send(url, options) {
@@ -27,7 +30,7 @@ async function send(url, options) {
   return send(url, options);
 }
 
-async function ingest() {
+async function ingest(sarifFile, base) {
   let sarif;
   try {
     sarif = JSON.parse(fs.readFileSync(sarifFile, 'utf8'));
@@ -42,7 +45,7 @@ async function ingest() {
   for (const run of sarif.runs || []) {
     const tool = (run.tool?.driver?.name || 'unknown').toLowerCase();
     for (const result of run.results || []) {
-      const severity = LEVEL_MAP[result.level || 'warning'] || 'LOW';
+      const severity = severityOf(run, result);
       const title = (result.message?.text || result.ruleId || 'unknown')
         .split('\n')[0]
         .slice(0, 200);
@@ -75,4 +78,13 @@ async function ingest() {
   console.log(`done: ${ok} imported, ${skipped} skipped`);
 }
 
-ingest();
+if (require.main === module) {
+  const [,, sarifFile, base = 'http://localhost:3000'] = process.argv;
+  if (!sarifFile) {
+    console.error('usage: node scripts/ingest-sarif.js <file.sarif> [api-url]');
+    process.exit(1);
+  }
+  ingest(sarifFile, base);
+}
+
+module.exports = { ingest, severityOf };
