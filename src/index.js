@@ -1,7 +1,7 @@
 const { createHash, timingSafeEqual } = require('crypto');
 const express = require('express');
 const helmet = require('helmet');
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 const promClient = require('prom-client');
 const { version } = require('../package.json');
 
@@ -61,6 +61,14 @@ function syncFindingsGauge() {
   }
 }
 
+// Mean time to remediate, in hours. Null until something is resolved, because 0 would look like an instant fix.
+function meanHoursToResolve(all) {
+  const resolved = all.filter((f) => f.closedAt);
+  if (resolved.length === 0) return null;
+  const totalMs = resolved.reduce((sum, f) => sum + (new Date(f.closedAt) - new Date(f.createdAt)), 0);
+  return Number((totalMs / resolved.length / 3600000).toFixed(2));
+}
+
 app.get('/version', (req, res) => {
   res.json({ version });
 });
@@ -78,7 +86,7 @@ app.get('/findings/summary', (req, res) => {
     bySeverity[f.severity] = (bySeverity[f.severity] || 0) + 1;
     byStatus[f.status] = (byStatus[f.status] || 0) + 1;
   }
-  res.json({ total: all.length, bySeverity, byStatus });
+  res.json({ total: all.length, bySeverity, byStatus, mttrHours: meanHoursToResolve(all) });
 });
 
 app.get('/findings', (req, res) => {
