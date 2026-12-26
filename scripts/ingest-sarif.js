@@ -30,6 +30,23 @@ async function send(url, options) {
   return send(url, options);
 }
 
+const keyOf = ({ tool, title, file }) => [tool, title, file].join('|');
+
+// Counts instead of a set, because one rule can match the same file more than once.
+async function countUnresolved(base, headers) {
+  const counts = new Map();
+  const limit = 500;
+  for (let offset = 0; ; offset += limit) {
+    const res = await send(`${base}/findings?limit=${limit}&offset=${offset}`, { headers });
+    if (!res.ok) throw new Error(`could not list findings: ${res.status}`);
+    const page = await res.json();
+    for (const f of page.filter(({ status }) => status !== 'resolved')) {
+      counts.set(keyOf(f), (counts.get(keyOf(f)) || 0) + 1);
+    }
+    if (page.length < limit) return counts;
+  }
+}
+
 async function ingest(sarifFile, base) {
   let sarif;
   try {
@@ -39,21 +56,29 @@ async function ingest(sarifFile, base) {
     process.exit(1);
   }
 
+  const headers = { 'Content-Type': 'application/json' };
+  if (process.env.API_KEY) headers['x-api-key'] = process.env.API_KEY;
+
+  const unresolved = await countUnresolved(base, headers);
   let ok = 0;
+  let known = 0;
   let skipped = 0;
 
   for (const run of sarif.runs || []) {
     const tool = (run.tool?.driver?.name || 'unknown').toLowerCase();
     for (const result of run.results || []) {
       const severity = severityOf(run, result);
-      const title = (result.message?.text || result.ruleId || 'unknown')
-        .split('\n')[0]
-        .slice(0, 200);
+      const message = (result.message?.text || '').split('\n')[0];
+      const title = [result.ruleId, message].filter(Boolean).join(': ').slice(0, 200) || 'unknown';
       const file =
         result.locations?.[0]?.physicalLocation?.artifactLocation?.uri || '';
 
-      const headers = { 'Content-Type': 'application/json' };
-      if (process.env.API_KEY) headers['x-api-key'] = process.env.API_KEY;
+      const key = keyOf({ tool, title, file });
+      if (unresolved.get(key)) {
+        unresolved.set(key, unresolved.get(key) - 1);
+        known++;
+        continue;
+      }
 
       try {
         const res = await send(`${base}/findings`, {
@@ -75,7 +100,7 @@ async function ingest(sarifFile, base) {
     }
   }
 
-  console.log(`done: ${ok} imported, ${skipped} skipped`);
+  console.log(`done: ${ok} imported, ${known} already open, ${skipped} skipped`);
 }
 
 if (require.main === module) {
@@ -84,7 +109,10 @@ if (require.main === module) {
     console.error('usage: node scripts/ingest-sarif.js <file.sarif> [api-url]');
     process.exit(1);
   }
-  ingest(sarifFile, base);
+  ingest(sarifFile, base).catch((e) => {
+    console.error('import failed:', e.message);
+    process.exit(1);
+  });
 }
 
 module.exports = { ingest, severityOf };

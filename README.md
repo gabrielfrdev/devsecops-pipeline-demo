@@ -68,7 +68,7 @@ curl -X PATCH localhost:3000/findings/1 -H 'content-type: application/json' -d '
 | `GET /findings/summary` | totals by severity and status, and `mttrHours` |
 | `GET /metrics` | Prometheus format |
 
-The import script uses the score of each rule: 9 and up is critical, 7 high, 4 medium. Without a score, as in Semgrep and Checkov, an error is high, a warning medium, and a note low.
+The import script uses the score of each rule: 9 and up is critical, 7 high, 4 medium. Without a score, as in Semgrep and Checkov, an error is high, a warning medium, and a note low. Importing a report again skips what is still open. A finding that comes back after being resolved is added as a new one.
 
 A resolved finding gets a `closedAt`. `mttrHours` is the mean time to remediate: the average of `closedAt - createdAt` over the resolved findings, in hours. It is `null` until something is resolved, and a reopened finding stops counting.
 
