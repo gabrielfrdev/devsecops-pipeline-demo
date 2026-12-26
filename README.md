@@ -50,7 +50,7 @@ Set `API_KEY` in `.env` to require the `x-api-key` header. Without it the API is
 
 ```bash
 # load the results of a scan
-node scripts/ingest-sarif.js trivy.sarif
+npm run ingest trivy.sarif
 
 # what is still open, worst first
 curl 'localhost:3000/findings?status=open&severity=CRITICAL'

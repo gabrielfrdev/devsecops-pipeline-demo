@@ -5,7 +5,8 @@
   "license": "MIT",
   "main": "src/index.js",
   "scripts": {
-    "start": "node src/index.js",
+    "start": "node --env-file-if-exists=.env src/index.js",
+    "ingest": "node --env-file-if-exists=.env scripts/ingest-sarif.js",
     "lint": "eslint src/ scripts/",
     "test": "jest"
   },
@@ -23,6 +24,6 @@
     "supertest": "^7.3.2"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.9"
   }
 }
